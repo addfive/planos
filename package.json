@@ -1,0 +1,40 @@
+{
+  "name": "project-driven-daily-planner",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev -H 0.0.0.0",
+    "build": "prisma generate && next build",
+    "start": "next start",
+    "start:prod": "next start -H 0.0.0.0 -p 3000",
+    "db:push": "tsx prisma/init-db.ts",
+    "db:deploy": "prisma db push && tsx prisma/upgrade-project-stage-plan.ts && tsx prisma/upgrade-daily-review.ts && tsx prisma/upgrade-automation-settings.ts",
+    "db:seed": "prisma db seed",
+    "db:reset": "tsx prisma/init-db.ts && prisma db seed"
+  },
+  "dependencies": {
+    "@prisma/client": "^6.13.0",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "lucide-react": "^0.468.0",
+    "next": "^15.0.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "tailwind-merge": "^2.6.0",
+    "zustand": "^5.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "autoprefixer": "^10.4.20",
+    "postcss": "^8.4.49",
+    "prisma": "^6.13.0",
+    "tailwindcss": "^3.4.17",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2"
+  },
+  "prisma": {
+    "seed": "tsx prisma/seed.ts"
+  }
+}
