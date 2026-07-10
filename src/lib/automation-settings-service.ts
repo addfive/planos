@@ -85,6 +85,18 @@ export type MissedDailyTodoCatchupResult = {
   itemCount?: number;
 };
 
+export type ScheduledAutomationResult = {
+  ok: true;
+  status: "sent" | "skipped";
+  type: "morning-reminder" | "evening-review";
+  date: string;
+  checkedAt: string;
+  triggerTime: string;
+  provider?: RobotProvider;
+  reason?: string;
+  message?: string;
+};
+
 const DEFAULT_SETTING = {
   singletonKey: "default",
   morningGenerateTime: "09:00",
@@ -175,6 +187,17 @@ function getShanghaiTimeString(date = new Date()) {
 
 function isAtOrAfterTime(currentTime: string, targetTime: string) {
   return timeToMinutes(currentTime) >= timeToMinutes(targetTime);
+}
+
+function getReminderWindowMinutes() {
+  const parsed = Number(process.env.AUTOMATION_REMINDER_WINDOW_MINUTES);
+  if (!Number.isFinite(parsed)) return 15;
+  return Math.min(180, Math.max(5, Math.round(parsed)));
+}
+
+function isWithinReminderWindow(currentTime: string, targetTime: string) {
+  const elapsed = timeToMinutes(currentTime) - timeToMinutes(targetTime);
+  return elapsed >= 0 && elapsed <= getReminderWindowMinutes();
 }
 
 function getCatchupGenerateTime(setting: Pick<AutomationSetting, "morningGenerateTime" | "missedDailyTodoDelayMinutes">) {
@@ -611,6 +634,38 @@ function buildMissedDailyTodoMessage(date: string, triggerTime: string, plan: Da
     .join("\n");
 }
 
+async function buildMorningReminderMessage(setting: AutomationSetting, date: string) {
+  const plan = await getDailyPlan(date);
+  if (plan?.items.length) {
+    return [
+      `# PlanOS 早间计划 ${date}`,
+      "",
+      plan.status === "DRAFT" && setting.requireConfirmation ? "状态：已生成草稿，等待确认发布。" : `状态：${plan.status}`,
+      plan.summary ? `摘要：${plan.summary}` : "",
+      "",
+      renderPlanItems(plan),
+      "",
+      `打开 PlanOS：${appUrl("/today")}`
+    ]
+      .filter(Boolean)
+      .join("\n");
+  }
+
+  return [
+    `# PlanOS 早间计划提醒 ${date}`,
+    "",
+    `现在是 ${setting.morningGenerateTime}，今天的每日待办还没有生成。`,
+    "请打开 PlanOS 生成并确认今天的执行时间轴。",
+    setting.missedDailyTodoAutoGenerateEnabled
+      ? `如果到 ${getCatchupGenerateTime(setting)} 仍未生成，PlanOS 会自动补生成并发送。`
+      : "",
+    "",
+    `打开 PlanOS：${appUrl("/today")}`
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
 async function buildAutomationMessage(setting: AutomationSetting, type: AutomationDispatchType) {
   const date = getTodayDateString();
 
@@ -677,10 +732,10 @@ async function postRobotMessage(setting: AutomationSetting, message: string) {
   return responseText;
 }
 
-async function hasCatchupLogForDate(date: string) {
+async function hasAutomationLogForDate(kind: string, date: string) {
   const log = await prisma.aiGenerationLog.findFirst({
     where: {
-      kind: "AUTOMATION_MISSED_DAILY_TODO",
+      kind,
       inputJson: {
         contains: `"date":"${date}"`
       }
@@ -688,6 +743,143 @@ async function hasCatchupLogForDate(date: string) {
     orderBy: { createdAt: "desc" }
   });
   return Boolean(log);
+}
+
+async function writeAutomationLog(kind: string, input: Record<string, unknown>, output: Record<string, unknown>) {
+  return prisma.aiGenerationLog.create({
+    data: {
+      kind,
+      model: "automation-webhook",
+      inputJson: JSON.stringify(input),
+      outputJson: JSON.stringify(output)
+    }
+  });
+}
+
+function skippedScheduledAutomation(
+  type: ScheduledAutomationResult["type"],
+  setting: AutomationSetting,
+  date: string,
+  checkedAt: string,
+  triggerTime: string,
+  reason: string
+): ScheduledAutomationResult {
+  return {
+    ok: true,
+    status: "skipped",
+    type,
+    date,
+    checkedAt,
+    triggerTime,
+    provider: normalizeProvider(setting.robotProvider),
+    reason
+  };
+}
+
+export async function runMorningReminder(options: { now?: Date; ignoreTimeWindow?: boolean } = {}): Promise<ScheduledAutomationResult> {
+  const setting = await getAutomationSetting();
+  const now = options.now ?? new Date();
+  const date = getTodayDateString(now);
+  const checkedAt = getShanghaiTimeString(now);
+  const triggerTime = setting.morningGenerateTime;
+  const type = "morning-reminder";
+
+  const skipped = (reason: string) => skippedScheduledAutomation(type, setting, date, checkedAt, triggerTime, reason);
+
+  if (!setting.morningReminderEnabled) return skipped("Morning reminder disabled");
+  if (!setting.sendDailyTodo) return skipped("Daily todo sending disabled");
+  if (!setting.robotEnabled) return skipped("Robot sending disabled");
+  if (!setting.robotWebhookUrl?.trim()) return skipped("Robot webhook missing");
+  if (!options.ignoreTimeWindow && !isWithinReminderWindow(checkedAt, triggerTime)) {
+    return skipped(`Outside morning reminder window ${triggerTime}`);
+  }
+  if (await hasAutomationLogForDate("AUTOMATION_MORNING_REMINDER", date)) {
+    return skipped("Morning reminder already sent today");
+  }
+
+  const message = await buildMorningReminderMessage(setting, date);
+  const responseText = await postRobotMessage(setting, message);
+
+  await writeAutomationLog(
+    "AUTOMATION_MORNING_REMINDER",
+    {
+      date,
+      checkedAt,
+      triggerTime,
+      provider: setting.robotProvider,
+      target: setting.robotTargetName
+    },
+    {
+      ok: true,
+      response: responseText.slice(0, 600),
+      messagePreview: message.slice(0, 600)
+    }
+  );
+
+  return {
+    ok: true,
+    status: "sent",
+    type,
+    date,
+    checkedAt,
+    triggerTime,
+    provider: normalizeProvider(setting.robotProvider),
+    message
+  };
+}
+
+export async function runEveningReviewReminder(
+  options: { now?: Date; ignoreTimeWindow?: boolean } = {}
+): Promise<ScheduledAutomationResult> {
+  const setting = await getAutomationSetting();
+  const now = options.now ?? new Date();
+  const date = getTodayDateString(now);
+  const checkedAt = getShanghaiTimeString(now);
+  const triggerTime = setting.eveningReviewTime;
+  const type = "evening-review";
+
+  const skipped = (reason: string) => skippedScheduledAutomation(type, setting, date, checkedAt, triggerTime, reason);
+
+  if (!setting.eveningReminderEnabled) return skipped("Evening review reminder disabled");
+  if (!setting.sendDailyReview) return skipped("Daily review sending disabled");
+  if (!setting.robotEnabled) return skipped("Robot sending disabled");
+  if (!setting.robotWebhookUrl?.trim()) return skipped("Robot webhook missing");
+  if (!options.ignoreTimeWindow && !isWithinReminderWindow(checkedAt, triggerTime)) {
+    return skipped(`Outside evening review window ${triggerTime}`);
+  }
+  if (await hasAutomationLogForDate("AUTOMATION_EVENING_REVIEW_REMINDER", date)) {
+    return skipped("Evening review reminder already sent today");
+  }
+
+  const message = await buildDailyReviewMessage(date);
+  const responseText = await postRobotMessage(setting, message);
+
+  await writeAutomationLog(
+    "AUTOMATION_EVENING_REVIEW_REMINDER",
+    {
+      date,
+      checkedAt,
+      triggerTime,
+      provider: setting.robotProvider,
+      target: setting.robotTargetName
+    },
+    {
+      ok: true,
+      response: responseText.slice(0, 600),
+      messagePreview: message.slice(0, 600)
+    }
+  );
+
+  return {
+    ok: true,
+    status: "sent",
+    type,
+    date,
+    checkedAt,
+    triggerTime,
+    provider: normalizeProvider(setting.robotProvider),
+    message
+  };
 }
 
 export async function runMissedDailyTodoCatchup(options: { now?: Date; ignoreTimeWindow?: boolean } = {}): Promise<MissedDailyTodoCatchupResult> {
@@ -718,7 +910,7 @@ export async function runMissedDailyTodoCatchup(options: { now?: Date; ignoreTim
 
   const existingPlan = await getDailyPlan(date);
   if (existingPlan?.items.length) return skipped("今天已经有每日待办，不重复生成");
-  if (await hasCatchupLogForDate(date)) return skipped("今天已经执行过补偿发送，不重复发送");
+  if (await hasAutomationLogForDate("AUTOMATION_MISSED_DAILY_TODO", date)) return skipped("今天已经执行过补偿发送，不重复发送");
 
   const generatedPlan = await generateDailyPlan(date);
   const message = buildMissedDailyTodoMessage(date, triggerTime, generatedPlan);
@@ -758,12 +950,17 @@ export async function runMissedDailyTodoCatchup(options: { now?: Date; ignoreTim
 }
 
 export async function runAutomationTick(options: { now?: Date } = {}) {
+  const morningReminder = await runMorningReminder(options);
   const missedDailyTodo = await runMissedDailyTodoCatchup(options);
+  const eveningReview = await runEveningReviewReminder(options);
+
   return {
     ok: true,
     checkedAt: missedDailyTodo.checkedAt,
     date: missedDailyTodo.date,
-    missedDailyTodo
+    morningReminder,
+    missedDailyTodo,
+    eveningReview
   };
 }
 
