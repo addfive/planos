@@ -11,6 +11,7 @@ prod.db-journal
 .env.local
 .env.production
 *.log
+/backups/
 release
 release.zip
 npm-debug.log*
