@@ -4,10 +4,11 @@
   "private": true,
   "scripts": {
     "dev": "next dev -H 0.0.0.0",
-    "build": "prisma generate && next build",
+    "generate:clients": "prisma generate && prisma generate --schema prisma/legacy-schema.prisma",
+    "build": "npm run generate:clients && next build",
     "start": "next start",
     "start:prod": "next start -H 0.0.0.0 -p 3000",
-    "typecheck": "tsc --noEmit --incremental false",
+    "typecheck": "prisma generate --schema prisma/legacy-schema.prisma && tsc --noEmit --incremental false",
     "test": "tsx --test tests/*.test.ts",
     "db:migrate": "prisma migrate dev",
     "db:deploy": "prisma migrate deploy",
