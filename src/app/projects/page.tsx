@@ -1,15 +1,20 @@
 import { ProjectType } from "@prisma/client";
 import { ProjectCreateDialog } from "@/components/planner/ProjectCreateDialog";
+import { ExportProjectDataDialog } from "@/components/planner/ExportProjectDataDialog";
 import { ProjectCard } from "@/components/planner/ProjectCard";
 import { Badge } from "@/components/ui/Badge";
 import { Card } from "@/components/ui/Card";
 import { projectTypeLabel } from "@/lib/labels";
 import { getProjectBoardData } from "@/lib/planner-service";
+import { requirePageUser } from "@/lib/auth-session";
+import { getTodayDateString } from "@/lib/date";
 
 export const dynamic = "force-dynamic";
 
 export default async function ProjectsPage() {
-  const projects = await getProjectBoardData();
+  const user = await requirePageUser();
+  const today = getTodayDateString(new Date(), user.timezone);
+  const projects = await getProjectBoardData(user.id);
   const workProjects = projects.filter((project) => project.type === ProjectType.WORK);
   const studyProjects = projects.filter((project) => project.type === ProjectType.STUDY);
 
@@ -30,6 +35,7 @@ export default async function ProjectsPage() {
         <div className="flex flex-wrap items-center gap-2">
           <Badge className="border-blue-100 bg-blue-50 text-blue-700">项目级优先级</Badge>
           <Badge className="border-slate-200 bg-white text-slate-600">可编辑看板</Badge>
+          <ExportProjectDataDialog today={today} />
           <ProjectCreateDialog />
         </div>
       </section>

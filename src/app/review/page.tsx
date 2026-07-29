@@ -5,12 +5,14 @@ import { Badge } from "@/components/ui/Badge";
 import { getTodayDateString } from "@/lib/date";
 import { dailyPlanStatusLabel } from "@/lib/labels";
 import { getDailyReview } from "@/lib/review-service";
+import { requirePageUser } from "@/lib/auth-session";
 
 export const dynamic = "force-dynamic";
 
 export default async function ReviewPage() {
-  const date = getTodayDateString();
-  const plan = await getDailyReview(date);
+  const user = await requirePageUser();
+  const date = getTodayDateString(new Date(), user.timezone);
+  const plan = await getDailyReview(user.id, date);
 
   return (
     <div className="space-y-6">

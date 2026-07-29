@@ -18,11 +18,21 @@ fi
 chmod +x scripts/deploy/*.sh 2>/dev/null || true
 
 if [ ! -f ".env" ]; then
-  cat > .env <<'ENVEOF'
-DATABASE_URL="file:./prod.db"
-ENVEOF
-  echo "Created .env with SQLite DATABASE_URL=file:./prod.db"
+  echo "Missing .env. Copy .env.production.example to .env and set production secrets."
+  exit 1
 fi
+
+set -a
+# shellcheck disable=SC1091
+source .env
+set +a
+
+for required_var in DATABASE_URL BETTER_AUTH_URL BETTER_AUTH_SECRET APP_ENCRYPTION_KEY AUTOMATION_TICK_TOKEN; do
+  if [ -z "${!required_var:-}" ]; then
+    echo "Missing required environment variable: ${required_var}"
+    exit 1
+  fi
+done
 
 mkdir -p logs
 
@@ -36,7 +46,7 @@ find node_modules/@prisma node_modules/prisma node_modules/next node_modules/tsx
 echo "Preparing database..."
 npm run db:deploy
 
-if [ "${SEED_DEMO:-0}" = "1" ]; then
+if [ "${SEED_DEMO:-0}" = "1" ] && [ -n "${SEED_USER_ID:-}" ]; then
   echo "Seeding demo data..."
   npm run db:seed
 fi

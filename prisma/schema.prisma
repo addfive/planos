@@ -3,7 +3,7 @@ generator client {
 }
 
 datasource db {
-  provider = "sqlite"
+  provider = "postgresql"
   url      = env("DATABASE_URL")
 }
 
@@ -48,8 +48,100 @@ enum PlanSource {
   MANUAL
 }
 
+model User {
+  id                 String              @id
+  name               String
+  email              String              @unique
+  emailVerified      Boolean             @default(false)
+  image              String?
+  role               String              @default("user")
+  banned             Boolean             @default(false)
+  banReason           String?
+  banExpires          DateTime?
+  mustChangePassword Boolean             @default(false)
+  timezone           String              @default("Asia/Shanghai")
+  createdAt           DateTime            @default(now())
+  updatedAt           DateTime            @updatedAt
+  sessions           Session[]
+  accounts           Account[]
+  projects           Project[]
+  tasks               Task[]
+  dailyPlans          DailyPlan[]
+  dailyPlanItems      DailyPlanItem[]
+  aiGenerationLogs   AiGenerationLog[]
+  automationSetting  AutomationSetting?
+  aiSetting          AiSetting?
+  automationRuns     AutomationRun[]
+  invitationsCreated Invitation[]        @relation("InvitationCreator")
+  invitationUsed     Invitation?         @relation("InvitationUser")
+  auditLogs           AuditLog[]          @relation("AuditActor")
+  targetedAuditLogs   AuditLog[]          @relation("AuditTarget")
+}
+
+model Session {
+  id             String   @id
+  expiresAt      DateTime
+  token          String   @unique
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  ipAddress      String?
+  userAgent      String?
+  userId         String
+  impersonatedBy String?
+  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model Account {
+  id                   String    @id
+  accountId            String
+  providerId           String
+  userId                String
+  accessToken           String?
+  refreshToken          String?
+  idToken               String?
+  accessTokenExpiresAt  DateTime?
+  refreshTokenExpiresAt DateTime?
+  scope                 String?
+  password              String?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+  user                  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@unique([providerId, accountId])
+}
+
+model Verification {
+  id         String    @id
+  identifier String
+  value      String
+  expiresAt  DateTime
+  createdAt  DateTime? @default(now())
+  updatedAt  DateTime? @updatedAt
+
+  @@index([identifier])
+}
+
+model Invitation {
+  id          String    @id @default(cuid())
+  email       String
+  tokenHash   String    @unique
+  expiresAt   DateTime
+  usedAt      DateTime?
+  createdById String
+  usedById    String?   @unique
+  createdAt   DateTime  @default(now())
+  createdBy   User      @relation("InvitationCreator", fields: [createdById], references: [id], onDelete: Cascade)
+  usedBy      User?     @relation("InvitationUser", fields: [usedById], references: [id], onDelete: SetNull)
+
+  @@index([email, expiresAt])
+}
+
 model Project {
   id           String        @id @default(cuid())
+  userId       String
   name         String
   type         ProjectType
   status       ProjectStatus @default(ACTIVE)
@@ -61,15 +153,18 @@ model Project {
   stagePlan    String?
   risk         String?
   color        String        @default("#2563EB")
+  user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
   tasks        Task[]
   createdAt    DateTime      @default(now())
   updatedAt    DateTime      @updatedAt
 
-  @@index([type, status])
+  @@unique([id, userId])
+  @@index([userId, type, status])
 }
 
 model Task {
   id               String          @id @default(cuid())
+  userId           String
   projectId        String
   title            String
   type             TaskType
@@ -78,102 +173,146 @@ model Task {
   estimatedMinutes Int
   dueDate          DateTime?
   description      String?
-  project          Project         @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  user             User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  project          Project         @relation(fields: [projectId, userId], references: [id, userId], onDelete: Cascade)
   planItems        DailyPlanItem[]
   createdAt        DateTime        @default(now())
   updatedAt        DateTime        @updatedAt
 
-  @@index([projectId])
-  @@index([priority, status])
+  @@unique([id, userId])
+  @@index([userId, projectId])
+  @@index([userId, priority, status])
 }
 
 model DailyPlan {
-  id          String          @id @default(cuid())
-  date        String          @unique
-  status      DailyPlanStatus @default(DRAFT)
-  summary     String?
-  aiRationale String?
-  reviewNotes String?
+  id                 String          @id @default(cuid())
+  userId             String
+  date               String
+  status             DailyPlanStatus @default(DRAFT)
+  summary            String?
+  aiRationale        String?
+  reviewNotes        String?
   reviewNewSituation String?
-  reviewSummary String?
-  workReviewSummary String?
+  reviewSummary      String?
+  workReviewSummary  String?
   studyReviewSummary String?
   tomorrowSuggestion String?
-  reviewedAt  DateTime?
-  items       DailyPlanItem[]
-  createdAt   DateTime        @default(now())
-  updatedAt   DateTime        @updatedAt
+  reviewedAt         DateTime?
+  user               User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  items              DailyPlanItem[]
+  createdAt          DateTime         @default(now())
+  updatedAt          DateTime         @updatedAt
+
+  @@unique([id, userId])
+  @@unique([userId, date])
+  @@index([userId, status, date])
 }
 
 model DailyPlanItem {
-  id          String     @id @default(cuid())
-  dailyPlanId String
-  taskId      String
-  startTime   String
-  endTime     String
-  source      PlanSource @default(AI)
-  note        String?
-  reviewStatus TaskStatus?
-  actualMinutes Int?
+  id             String      @id @default(cuid())
+  userId         String
+  dailyPlanId    String
+  taskId         String
+  startTime      String
+  endTime        String
+  source         PlanSource  @default(AI)
+  note           String?
+  reviewStatus   TaskStatus?
+  actualMinutes  Int?
   completionNote String?
-  newSituation String?
-  sortOrder   Int        @default(0)
-  dailyPlan   DailyPlan  @relation(fields: [dailyPlanId], references: [id], onDelete: Cascade)
-  task        Task       @relation(fields: [taskId], references: [id], onDelete: Cascade)
-  createdAt   DateTime   @default(now())
-  updatedAt   DateTime   @updatedAt
+  newSituation   String?
+  sortOrder      Int         @default(0)
+  user           User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  dailyPlan      DailyPlan   @relation(fields: [dailyPlanId, userId], references: [id, userId], onDelete: Cascade)
+  task           Task        @relation(fields: [taskId, userId], references: [id, userId], onDelete: Cascade)
+  createdAt      DateTime    @default(now())
+  updatedAt      DateTime    @updatedAt
 
-  @@index([dailyPlanId, sortOrder])
-  @@index([taskId])
+  @@index([userId, dailyPlanId, sortOrder])
+  @@index([userId, taskId])
 }
 
 model AiGenerationLog {
   id         String   @id @default(cuid())
+  userId     String
   kind       String
   model      String
   inputJson  String
   outputJson String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   createdAt  DateTime @default(now())
+
+  @@index([userId, kind, createdAt])
 }
 
 model AutomationSetting {
-  id                  String   @id @default(cuid())
-  singletonKey        String   @unique @default("default")
-  morningGenerateTime String   @default("09:00")
-  eveningReviewTime   String   @default("21:00")
-  aiAutoGenerate      Boolean  @default(true)
-  requireConfirmation Boolean  @default(true)
-  robotEnabled        Boolean  @default(false)
-  robotProvider       String   @default("FEISHU")
-  robotTargetName     String?
-  robotWebhookUrl     String?
-  robotSecret         String?
-  robotMentionAll     Boolean  @default(false)
-  morningReminderEnabled Boolean @default(true)
-  eveningReminderEnabled Boolean @default(true)
-  missedDailyTodoAutoGenerateEnabled Boolean @default(true)
-  missedDailyTodoDelayMinutes Int @default(30)
-  sendDailyTodo       Boolean  @default(true)
-  sendDailyReview     Boolean  @default(true)
-  sendWorkReport      Boolean  @default(false)
-  customMessageTemplate String?
-  createdAt           DateTime @default(now())
-  updatedAt           DateTime @updatedAt
+  id                                 String   @id @default(cuid())
+  userId                             String   @unique
+  morningGenerateTime                String   @default("09:00")
+  eveningReviewTime                  String   @default("21:00")
+  aiAutoGenerate                     Boolean  @default(true)
+  requireConfirmation                Boolean  @default(true)
+  robotEnabled                       Boolean  @default(false)
+  robotProvider                      String   @default("FEISHU")
+  robotTargetName                    String?
+  robotWebhookUrl                    String?
+  robotSecret                        String?
+  robotMentionAll                    Boolean  @default(false)
+  morningReminderEnabled             Boolean  @default(true)
+  eveningReminderEnabled             Boolean  @default(true)
+  missedDailyTodoAutoGenerateEnabled Boolean  @default(true)
+  missedDailyTodoDelayMinutes        Int      @default(30)
+  sendDailyTodo                      Boolean  @default(true)
+  sendDailyReview                    Boolean  @default(true)
+  sendWorkReport                     Boolean  @default(false)
+  customMessageTemplate              String?
+  user                               User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt                          DateTime @default(now())
+  updatedAt                          DateTime @updatedAt
 }
 
 model AiSetting {
-  id             String   @id @default(cuid())
-  singletonKey   String   @unique @default("default")
-  enabled        Boolean  @default(false)
-  providerName   String   @default("OpenAI Compatible")
-  baseUrl        String   @default("https://api.openai.com/v1")
-  apiKey         String?
-  model          String   @default("gpt-4o-mini")
-  temperature    Float    @default(0.2)
-  skillMode      String   @default("project-driven-planner")
-  skillPrompt    String?
-  projectPrompt  String
+  id              String   @id @default(cuid())
+  userId          String   @unique
+  enabled         Boolean  @default(false)
+  providerName    String   @default("OpenAI Compatible")
+  baseUrl         String   @default("https://api.openai.com/v1")
+  apiKey          String?
+  model           String   @default("gpt-4o-mini")
+  temperature     Float    @default(0.2)
+  skillMode       String   @default("project-driven-planner")
+  skillPrompt     String?
+  projectPrompt   String
   dailyPlanPrompt String
-  createdAt      DateTime @default(now())
-  updatedAt      DateTime @updatedAt
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+}
+
+model AutomationRun {
+  id          String   @id @default(cuid())
+  userId      String
+  kind        String
+  localDate   String
+  status      String
+  detailJson  String?
+  triggeredAt DateTime @default(now())
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, kind, localDate])
+  @@index([userId, triggeredAt])
+}
+
+model AuditLog {
+  id           String   @id @default(cuid())
+  actorUserId  String
+  targetUserId String?
+  action       String
+  metadataJson String?
+  createdAt    DateTime @default(now())
+  actor        User     @relation("AuditActor", fields: [actorUserId], references: [id], onDelete: Cascade)
+  target       User?    @relation("AuditTarget", fields: [targetUserId], references: [id], onDelete: SetNull)
+
+  @@index([actorUserId, action, createdAt])
+  @@index([targetUserId, createdAt])
 }

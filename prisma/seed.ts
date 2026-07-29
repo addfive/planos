@@ -69,16 +69,27 @@ const projects = [
 ] as const;
 
 async function main() {
-  await prisma.dailyPlanItem.deleteMany();
-  await prisma.dailyPlan.deleteMany();
-  await prisma.aiGenerationLog.deleteMany();
-  await prisma.task.deleteMany();
-  await prisma.project.deleteMany();
-  await prisma.automationSetting.deleteMany();
+  const userId = process.env.SEED_USER_ID;
+  if (!userId) {
+    throw new Error("SEED_USER_ID is required and must reference an existing user.");
+  }
+
+  const user = await prisma.user.findUnique({ where: { id: userId }, select: { id: true } });
+  if (!user) {
+    throw new Error(`SEED_USER_ID does not exist: ${userId}`);
+  }
+
+  await prisma.dailyPlanItem.deleteMany({ where: { userId } });
+  await prisma.dailyPlan.deleteMany({ where: { userId } });
+  await prisma.aiGenerationLog.deleteMany({ where: { userId } });
+  await prisma.task.deleteMany({ where: { userId } });
+  await prisma.project.deleteMany({ where: { userId } });
+  await prisma.automationSetting.deleteMany({ where: { userId } });
 
   for (const project of projects) {
     await prisma.project.create({
       data: {
+        userId,
         name: project.name,
         type: project.type,
         status: project.status,
@@ -90,6 +101,7 @@ async function main() {
         color: project.color,
         tasks: {
           create: project.tasks.map(([title, priority, status, estimatedMinutes, dueDate]) => ({
+            userId,
             title,
             type: project.type === ProjectType.WORK ? TaskType.WORK : TaskType.STUDY,
             priority,
@@ -104,6 +116,7 @@ async function main() {
 
   await prisma.automationSetting.create({
     data: {
+      userId,
       morningGenerateTime: "09:00",
       eveningReviewTime: "21:00",
       aiAutoGenerate: true,

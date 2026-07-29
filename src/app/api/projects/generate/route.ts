@@ -2,13 +2,16 @@ import { NextResponse } from "next/server";
 import { getAiSetting } from "@/lib/ai-settings-service";
 import { prisma } from "@/lib/prisma";
 import { generateProjectDraftWithSetting } from "@/lib/project-ai-service";
+import { getCurrentBusinessUser, unauthorizedResponse } from "@/lib/auth-session";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function POST(request: Request) {
+  const user = await getCurrentBusinessUser();
+  if (!user) return unauthorizedResponse();
   const body = await request.json().catch(() => ({}));
-  const setting = await getAiSetting();
+  const setting = await getAiSetting(user.id);
   const input = {
     prompt: body.prompt,
     type: body.type
@@ -26,6 +29,7 @@ export async function POST(request: Request) {
 
   await prisma.aiGenerationLog.create({
     data: {
+      userId: user.id,
       kind: "PROJECT_DRAFT",
       model: generation.model,
       inputJson: JSON.stringify(input),

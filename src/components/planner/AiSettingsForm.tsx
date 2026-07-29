@@ -23,7 +23,6 @@ const textareaClassName =
 function toFormState(setting: PublicAiSetting): FormState {
   return {
     id: setting.id,
-    singletonKey: setting.singletonKey,
     enabled: setting.enabled,
     providerName: setting.providerName,
     baseUrl: setting.baseUrl,

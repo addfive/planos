@@ -1,17 +1,17 @@
-export function getTodayDateString(date = new Date()) {
+export function getTodayDateString(date = new Date(), timeZone = "Asia/Shanghai") {
   return new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Asia/Shanghai",
+    timeZone,
     year: "numeric",
     month: "2-digit",
     day: "2-digit"
   }).format(date);
 }
 
-export function formatDateLabel(dateString?: string | Date | null) {
+export function formatDateLabel(dateString?: string | Date | null, timeZone = "Asia/Shanghai") {
   if (!dateString) return "未设置";
   const date = typeof dateString === "string" ? new Date(dateString) : dateString;
   return new Intl.DateTimeFormat("zh-CN", {
-    timeZone: "Asia/Shanghai",
+    timeZone,
     month: "2-digit",
     day: "2-digit"
   }).format(date);

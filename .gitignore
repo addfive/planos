@@ -18,5 +18,6 @@ npm-debug.log*
 .agents/
 .codex/
 .vercel/
+/src/generated/
 .DS_Store
 Thumbs.db

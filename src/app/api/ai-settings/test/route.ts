@@ -1,12 +1,15 @@
 import { NextResponse } from "next/server";
 import { getAiSetting } from "@/lib/ai-settings-service";
 import { callLlmJson } from "@/lib/llm-api";
+import { getCurrentBusinessUser, unauthorizedResponse } from "@/lib/auth-session";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function POST() {
-  const setting = await getAiSetting();
+  const user = await getCurrentBusinessUser();
+  if (!user) return unauthorizedResponse();
+  const setting = await getAiSetting(user.id);
 
   try {
     const result = await callLlmJson<{ ok?: boolean; message?: string }>({

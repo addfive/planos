@@ -8,14 +8,16 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/Card";
 import { getDayPeriod, getTodayDateString } from "@/lib/date";
 import { dailyPlanStatusLabel } from "@/lib/labels";
 import { getDailyPlan } from "@/lib/planner-service";
+import { requirePageUser } from "@/lib/auth-session";
 
 export const dynamic = "force-dynamic";
 
 const periods = ["上午", "下午", "晚上"] as const;
 
 export default async function TodayPage() {
-  const date = getTodayDateString();
-  const plan = await getDailyPlan(date);
+  const user = await requirePageUser();
+  const date = getTodayDateString(new Date(), user.timezone);
+  const plan = await getDailyPlan(user.id, date);
   const grouped = new Map<(typeof periods)[number], PlanItemWithTask[]>(
     periods.map((period) => [period, []])
   );
@@ -127,9 +129,6 @@ export default async function TodayPage() {
               <div className="flex items-center justify-between rounded-md bg-slate-50 px-3 py-2">
                 <span>发布策略</span>
                 <span className="font-semibold text-slate-950">用户确认</span>
-              </div>
-              <div className="rounded-md border border-blue-100 bg-blue-50 px-3 py-2 text-xs text-blue-800">
-                MVP 暂不启动真实 cron；后续可将此设置接入 BullMQ 或系统定时任务。
               </div>
             </CardContent>
           </Card>

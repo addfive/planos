@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { dispatchAutomationMessage, type AutomationDispatchType } from "@/lib/automation-settings-service";
+import { getCurrentBusinessUser, unauthorizedResponse } from "@/lib/auth-session";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -13,11 +14,13 @@ const dispatchTypes = new Set<AutomationDispatchType>([
 ]);
 
 export async function POST(request: Request) {
+  const user = await getCurrentBusinessUser();
+  if (!user) return unauthorizedResponse();
   const body = await request.json().catch(() => ({}));
   const type = dispatchTypes.has(body.type) ? body.type : "custom";
 
   try {
-    const result = await dispatchAutomationMessage(type, body.draft ?? null);
+    const result = await dispatchAutomationMessage(user.id, user.timezone, type, body.draft ?? null);
     return NextResponse.json(result);
   } catch (error) {
     return NextResponse.json(

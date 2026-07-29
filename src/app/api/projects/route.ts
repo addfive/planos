@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { addDaysToDateInput, normalizeScheduleDate, resolveProjectSchedule } from "@/lib/project-dates";
 import { normalizeProjectStagePlan } from "@/lib/project-stages";
 import { prisma } from "@/lib/prisma";
+import { getCurrentBusinessUser, unauthorizedResponse } from "@/lib/auth-session";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -44,7 +45,10 @@ function normalizeProgress(progress: unknown) {
 }
 
 export async function GET() {
+  const user = await getCurrentBusinessUser();
+  if (!user) return unauthorizedResponse();
   const projects = await prisma.project.findMany({
+    where: { userId: user.id },
     include: { tasks: true },
     orderBy: [{ type: "asc" }, { priority: "asc" }, { deadline: "asc" }]
   });
@@ -52,6 +56,8 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
+  const user = await getCurrentBusinessUser();
+  if (!user) return unauthorizedResponse();
   const body = (await request.json()) as ProjectCreateInput;
   const projectType = body.type;
   if (!body.name || !projectType) {
@@ -92,13 +98,19 @@ export async function POST(request: Request) {
         dueDate: task.dueDate
           ? new Date(normalizeScheduleDate(task.dueDate, dueDateFallback, schedule.baseDate))
           : undefined,
-        description: task.description
-      });
+      description: task.description,
+      user: {
+        connect: { id: user.id }
+      }
+    });
     }
   }
 
   const project = await prisma.project.create({
     data: {
+      user: {
+        connect: { id: user.id }
+      },
       name: body.name.trim(),
       type: projectType,
       status: body.status ?? "ACTIVE",
@@ -119,12 +131,16 @@ export async function POST(request: Request) {
 }
 
 export async function PATCH(request: Request) {
+  const user = await getCurrentBusinessUser();
+  if (!user) return unauthorizedResponse();
   const body = (await request.json()) as ProjectCreateInput & { id?: string };
   if (!body.id) {
     return NextResponse.json({ error: "Project id is required" }, { status: 400 });
   }
 
-  const existingProject = await prisma.project.findUnique({ where: { id: body.id } });
+  const existingProject = await prisma.project.findUnique({
+    where: { id_userId: { id: body.id, userId: user.id } }
+  });
   if (!existingProject) {
     return NextResponse.json({ error: "Project not found" }, { status: 404 });
   }
@@ -146,7 +162,7 @@ export async function PATCH(request: Request) {
         );
 
   const project = await prisma.project.update({
-    where: { id: body.id },
+    where: { id_userId: { id: body.id, userId: user.id } },
     data: {
       name: body.name?.trim(),
       type: body.type,
@@ -167,12 +183,17 @@ export async function PATCH(request: Request) {
 }
 
 export async function DELETE(request: Request) {
+  const user = await getCurrentBusinessUser();
+  if (!user) return unauthorizedResponse();
   const { searchParams } = new URL(request.url);
   const id = searchParams.get("id");
   if (!id) {
     return NextResponse.json({ error: "Project id is required" }, { status: 400 });
   }
 
-  await prisma.project.delete({ where: { id } });
+  const deleted = await prisma.project.deleteMany({ where: { id, userId: user.id } });
+  if (!deleted.count) {
+    return NextResponse.json({ error: "Project not found" }, { status: 404 });
+  }
   return NextResponse.json({ ok: true });
 }

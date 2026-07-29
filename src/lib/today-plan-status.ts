@@ -68,9 +68,9 @@ function isDone(status?: TaskStatus | null) {
   return status === "DONE";
 }
 
-export async function getTodayPlanSidebarStatus(): Promise<TodayPlanSidebarStatus> {
-  const date = getTodayDateString();
-  const [plan, setting] = await Promise.all([getDailyPlan(date), getAutomationSetting()]);
+export async function getTodayPlanSidebarStatus(userId: string, timeZone: string): Promise<TodayPlanSidebarStatus> {
+  const date = getTodayDateString(new Date(), timeZone);
+  const [plan, setting] = await Promise.all([getDailyPlan(userId, date), getAutomationSetting(userId)]);
   const status = plan?.status ?? "NONE";
   const itemCount = plan?.items.length ?? 0;
   const completedCount = plan?.items.filter((item) => isDone(item.reviewStatus ?? item.task.status)).length ?? 0;

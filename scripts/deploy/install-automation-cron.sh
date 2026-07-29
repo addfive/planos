@@ -7,13 +7,14 @@ APP_URL="${APP_URL:-http://127.0.0.1:${APP_PORT}}"
 CRON_LOG="${CRON_LOG:-${APP_DIR}/logs/automation-cron.log}"
 TOKEN="${AUTOMATION_TICK_TOKEN:-}"
 
+if [ -z "$TOKEN" ]; then
+  echo "AUTOMATION_TICK_TOKEN is required."
+  exit 1
+fi
+
 mkdir -p "$(dirname "$CRON_LOG")"
 
-if [ -n "$TOKEN" ]; then
-  CRON_COMMAND="curl -fsS -X POST -H 'x-automation-token: ${TOKEN}' '${APP_URL}/api/automation/tick' >> '${CRON_LOG}' 2>&1"
-else
-  CRON_COMMAND="curl -fsS -X POST '${APP_URL}/api/automation/tick' >> '${CRON_LOG}' 2>&1"
-fi
+CRON_COMMAND="curl -fsS -X POST -H 'x-automation-token: ${TOKEN}' '${APP_URL}/api/automation/tick' >> '${CRON_LOG}' 2>&1"
 
 CRON_LINE="*/5 * * * * ${CRON_COMMAND}"
 TMP_CRON="$(mktemp)"

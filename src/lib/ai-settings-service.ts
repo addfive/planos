@@ -1,9 +1,9 @@
 import type { AiSetting, Prisma } from "@prisma/client";
 import { DEFAULT_DAILY_PLAN_PROMPT, DEFAULT_PROJECT_PROMPT, getSkillPrompt } from "@/lib/ai-defaults";
 import { prisma } from "@/lib/prisma";
+import { decryptSecret, encryptSecret } from "@/lib/secret-crypto";
 
 const DEFAULT_SETTING = {
-  singletonKey: "default",
   enabled: false,
   providerName: "OpenAI Compatible",
   baseUrl: "https://api.openai.com/v1",
@@ -13,9 +13,9 @@ const DEFAULT_SETTING = {
   skillPrompt: getSkillPrompt("project-driven-planner"),
   projectPrompt: DEFAULT_PROJECT_PROMPT,
   dailyPlanPrompt: DEFAULT_DAILY_PLAN_PROMPT
-} satisfies Omit<Prisma.AiSettingCreateInput, "apiKey">;
+} satisfies Omit<Prisma.AiSettingUncheckedCreateInput, "id" | "userId" | "apiKey">;
 
-export type PublicAiSetting = Omit<AiSetting, "apiKey" | "createdAt" | "updatedAt"> & {
+export type PublicAiSetting = Omit<AiSetting, "apiKey" | "userId" | "createdAt" | "updatedAt"> & {
   hasApiKey: boolean;
   apiKeyPreview: string | null;
   createdAt: string;
@@ -36,41 +36,28 @@ export type AiSettingUpdateInput = {
   dailyPlanPrompt?: string;
 };
 
-export async function ensureAiSettingTable() {
-  await prisma.$executeRawUnsafe(`CREATE TABLE IF NOT EXISTS AiSetting (
-    id TEXT NOT NULL PRIMARY KEY,
-    singletonKey TEXT NOT NULL DEFAULT 'default',
-    enabled BOOLEAN NOT NULL DEFAULT false,
-    providerName TEXT NOT NULL DEFAULT 'OpenAI Compatible',
-    baseUrl TEXT NOT NULL DEFAULT 'https://api.openai.com/v1',
-    apiKey TEXT,
-    model TEXT NOT NULL DEFAULT 'gpt-4o-mini',
-    temperature REAL NOT NULL DEFAULT 0.2,
-    skillMode TEXT NOT NULL DEFAULT 'project-driven-planner',
-    skillPrompt TEXT,
-    projectPrompt TEXT NOT NULL,
-    dailyPlanPrompt TEXT NOT NULL,
-    createdAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updatedAt DATETIME NOT NULL
-  )`);
-  await prisma.$executeRawUnsafe(
-    "CREATE UNIQUE INDEX IF NOT EXISTS AiSetting_singletonKey_key ON AiSetting(singletonKey)"
-  );
+function withDecryptedApiKey(setting: AiSetting): AiSetting {
+  return {
+    ...setting,
+    apiKey: decryptSecret(setting.apiKey)
+  };
 }
 
-export async function getAiSetting() {
-  await ensureAiSettingTable();
-  return prisma.aiSetting.upsert({
-    where: { singletonKey: "default" },
+export async function getAiSetting(userId: string) {
+  const setting = await prisma.aiSetting.upsert({
+    where: { userId },
     update: {},
-    create: DEFAULT_SETTING
+    create: {
+      userId,
+      ...DEFAULT_SETTING
+    }
   });
+  return withDecryptedApiKey(setting);
 }
 
 export function toPublicAiSetting(setting: AiSetting): PublicAiSetting {
   return {
     id: setting.id,
-    singletonKey: setting.singletonKey,
     enabled: setting.enabled,
     providerName: setting.providerName,
     baseUrl: setting.baseUrl,
@@ -87,10 +74,8 @@ export function toPublicAiSetting(setting: AiSetting): PublicAiSetting {
   };
 }
 
-export async function updateAiSetting(input: AiSettingUpdateInput) {
-  await ensureAiSettingTable();
-
-  const data: Prisma.AiSettingUpdateInput = {
+export async function updateAiSetting(userId: string, input: AiSettingUpdateInput) {
+  const data: Prisma.AiSettingUncheckedUpdateInput = {
     enabled: input.enabled,
     providerName: input.providerName?.trim() || undefined,
     baseUrl: input.baseUrl?.trim() || undefined,
@@ -105,18 +90,19 @@ export async function updateAiSetting(input: AiSettingUpdateInput) {
   if (input.clearApiKey) {
     data.apiKey = null;
   } else if (input.apiKey?.trim()) {
-    data.apiKey = input.apiKey.trim();
+    data.apiKey = encryptSecret(input.apiKey);
   }
 
-  return prisma.aiSetting.upsert({
-    where: { singletonKey: "default" },
+  const setting = await prisma.aiSetting.upsert({
+    where: { userId },
     update: data,
     create: {
+      userId,
       ...DEFAULT_SETTING,
       enabled: input.enabled ?? DEFAULT_SETTING.enabled,
       providerName: input.providerName?.trim() || DEFAULT_SETTING.providerName,
       baseUrl: input.baseUrl?.trim() || DEFAULT_SETTING.baseUrl,
-      apiKey: input.apiKey?.trim() || undefined,
+      apiKey: encryptSecret(input.apiKey),
       model: input.model?.trim() || DEFAULT_SETTING.model,
       temperature: typeof input.temperature === "number" ? Math.min(2, Math.max(0, input.temperature)) : 0.2,
       skillMode: input.skillMode?.trim() || DEFAULT_SETTING.skillMode,
@@ -125,4 +111,6 @@ export async function updateAiSetting(input: AiSettingUpdateInput) {
       dailyPlanPrompt: input.dailyPlanPrompt?.trim() || DEFAULT_SETTING.dailyPlanPrompt
     }
   });
+
+  return withDecryptedApiKey(setting);
 }

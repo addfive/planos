@@ -3,7 +3,12 @@ import { callLlmJson, isRealLlmEnabled } from "@/lib/llm-api";
 import { prisma } from "@/lib/prisma";
 
 async function main() {
-  const setting = await getAiSetting();
+  const userId = process.env.DIAGNOSE_USER_ID;
+  if (!userId) {
+    throw new Error("DIAGNOSE_USER_ID is required.");
+  }
+
+  const setting = await getAiSetting(userId);
 
   console.log(
     JSON.stringify(

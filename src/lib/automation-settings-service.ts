@@ -4,17 +4,17 @@ import { getTodayDateString } from "@/lib/date";
 import { generateDailyPlan, getDailyPlan } from "@/lib/planner-service";
 import { prisma } from "@/lib/prisma";
 import { getDailyReview } from "@/lib/review-service";
+import { decryptSecret, encryptSecret } from "@/lib/secret-crypto";
 
 export type RobotProvider = "FEISHU" | "DINGTALK" | "WECHAT_WORK";
 export type AutomationDispatchType = "daily-todo" | "daily-todo-catchup" | "daily-review" | "work-report" | "custom";
 
-type TableColumn = {
-  name: string;
-};
-
 type DailyPlanWithItems = NonNullable<Awaited<ReturnType<typeof getDailyPlan>>>;
 
-export type PublicAutomationSetting = Omit<AutomationSetting, "robotWebhookUrl" | "robotSecret" | "createdAt" | "updatedAt"> & {
+export type PublicAutomationSetting = Omit<
+  AutomationSetting,
+  "userId" | "robotWebhookUrl" | "robotSecret" | "createdAt" | "updatedAt"
+> & {
   hasRobotWebhookUrl: boolean;
   robotWebhookPreview: string | null;
   hasRobotSecret: boolean;
@@ -98,7 +98,6 @@ export type ScheduledAutomationResult = {
 };
 
 const DEFAULT_SETTING = {
-  singletonKey: "default",
   morningGenerateTime: "09:00",
   eveningReviewTime: "21:00",
   aiAutoGenerate: true,
@@ -113,7 +112,7 @@ const DEFAULT_SETTING = {
   sendDailyTodo: true,
   sendDailyReview: true,
   sendWorkReport: false
-} satisfies Prisma.AutomationSettingCreateInput;
+} satisfies Omit<Prisma.AutomationSettingUncheckedCreateInput, "id" | "userId">;
 
 function isTime(value?: string | null) {
   return typeof value === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
@@ -176,9 +175,9 @@ function addMinutesToClock(time: string, minutes: number) {
   return minutesToTime(timeToMinutes(time) + minutes);
 }
 
-function getShanghaiTimeString(date = new Date()) {
+function getLocalTimeString(date = new Date(), timeZone = "Asia/Shanghai") {
   return new Intl.DateTimeFormat("en-GB", {
-    timeZone: "Asia/Shanghai",
+    timeZone,
     hour: "2-digit",
     minute: "2-digit",
     hour12: false
@@ -220,59 +219,29 @@ function getFeishuSign(secret?: string | null) {
   return { timestamp, sign };
 }
 
-async function getColumnNames(tableName: string) {
-  const columns = await prisma.$queryRawUnsafe<TableColumn[]>(`PRAGMA table_info(${tableName})`);
-  return new Set(columns.map((column) => column.name));
+function withDecryptedRobotSecrets(setting: AutomationSetting): AutomationSetting {
+  return {
+    ...setting,
+    robotWebhookUrl: decryptSecret(setting.robotWebhookUrl),
+    robotSecret: decryptSecret(setting.robotSecret)
+  };
 }
 
-async function addMissingColumns(tableName: string, columns: Record<string, string>) {
-  const existingColumns = await getColumnNames(tableName);
-
-  for (const [name, definition] of Object.entries(columns)) {
-    if (existingColumns.has(name)) continue;
-    await prisma.$executeRawUnsafe(`ALTER TABLE ${tableName} ADD COLUMN ${name} ${definition}`);
-  }
-}
-
-let schemaReady: Promise<void> | null = null;
-
-async function upgradeAutomationSettingSchema() {
-  await addMissingColumns("AutomationSetting", {
-    robotEnabled: "BOOLEAN NOT NULL DEFAULT false",
-    robotProvider: "TEXT NOT NULL DEFAULT 'FEISHU'",
-    robotTargetName: "TEXT",
-    robotWebhookUrl: "TEXT",
-    robotSecret: "TEXT",
-    robotMentionAll: "BOOLEAN NOT NULL DEFAULT false",
-    morningReminderEnabled: "BOOLEAN NOT NULL DEFAULT true",
-    eveningReminderEnabled: "BOOLEAN NOT NULL DEFAULT true",
-    missedDailyTodoAutoGenerateEnabled: "BOOLEAN NOT NULL DEFAULT true",
-    missedDailyTodoDelayMinutes: "INTEGER NOT NULL DEFAULT 30",
-    sendDailyTodo: "BOOLEAN NOT NULL DEFAULT true",
-    sendDailyReview: "BOOLEAN NOT NULL DEFAULT true",
-    sendWorkReport: "BOOLEAN NOT NULL DEFAULT false",
-    customMessageTemplate: "TEXT"
-  });
-}
-
-export async function ensureAutomationSettingSchema() {
-  schemaReady ??= upgradeAutomationSettingSchema();
-  return schemaReady;
-}
-
-export async function getAutomationSetting() {
-  await ensureAutomationSettingSchema();
-  return prisma.automationSetting.upsert({
-    where: { singletonKey: "default" },
+export async function getAutomationSetting(userId: string) {
+  const setting = await prisma.automationSetting.upsert({
+    where: { userId },
     update: {},
-    create: DEFAULT_SETTING
+    create: {
+      userId,
+      ...DEFAULT_SETTING
+    }
   });
+  return withDecryptedRobotSecrets(setting);
 }
 
 export function toPublicAutomationSetting(setting: AutomationSetting): PublicAutomationSetting {
   return {
     id: setting.id,
-    singletonKey: setting.singletonKey,
     morningGenerateTime: setting.morningGenerateTime,
     eveningReviewTime: setting.eveningReviewTime,
     aiAutoGenerate: setting.aiAutoGenerate,
@@ -299,10 +268,8 @@ export function toPublicAutomationSetting(setting: AutomationSetting): PublicAut
   };
 }
 
-export async function updateAutomationSetting(input: AutomationSettingUpdateInput) {
-  await ensureAutomationSettingSchema();
-
-  const data: Prisma.AutomationSettingUpdateInput = {
+export async function updateAutomationSetting(userId: string, input: AutomationSettingUpdateInput) {
+  const data: Prisma.AutomationSettingUncheckedUpdateInput = {
     morningGenerateTime: isTime(input.morningGenerateTime) ? input.morningGenerateTime : undefined,
     eveningReviewTime: isTime(input.eveningReviewTime) ? input.eveningReviewTime : undefined,
     aiAutoGenerate: input.aiAutoGenerate,
@@ -324,19 +291,20 @@ export async function updateAutomationSetting(input: AutomationSettingUpdateInpu
   if (input.clearRobotWebhookUrl) {
     data.robotWebhookUrl = null;
   } else if (input.robotWebhookUrl?.trim()) {
-    data.robotWebhookUrl = input.robotWebhookUrl.trim();
+    data.robotWebhookUrl = encryptSecret(input.robotWebhookUrl);
   }
 
   if (input.clearRobotSecret) {
     data.robotSecret = null;
   } else if (input.robotSecret?.trim()) {
-    data.robotSecret = input.robotSecret.trim();
+    data.robotSecret = encryptSecret(input.robotSecret);
   }
 
-  return prisma.automationSetting.upsert({
-    where: { singletonKey: "default" },
+  const setting = await prisma.automationSetting.upsert({
+    where: { userId },
     update: data,
     create: {
+      userId,
       ...DEFAULT_SETTING,
       morningGenerateTime: isTime(input.morningGenerateTime) ? input.morningGenerateTime : DEFAULT_SETTING.morningGenerateTime,
       eveningReviewTime: isTime(input.eveningReviewTime) ? input.eveningReviewTime : DEFAULT_SETTING.eveningReviewTime,
@@ -345,8 +313,8 @@ export async function updateAutomationSetting(input: AutomationSettingUpdateInpu
       robotEnabled: input.robotEnabled ?? DEFAULT_SETTING.robotEnabled,
       robotProvider: normalizeProvider(input.robotProvider),
       robotTargetName: cleanOptional(input.robotTargetName),
-      robotWebhookUrl: cleanOptional(input.robotWebhookUrl),
-      robotSecret: cleanOptional(input.robotSecret),
+      robotWebhookUrl: encryptSecret(input.robotWebhookUrl),
+      robotSecret: encryptSecret(input.robotSecret),
       robotMentionAll: input.robotMentionAll ?? DEFAULT_SETTING.robotMentionAll,
       morningReminderEnabled: input.morningReminderEnabled ?? DEFAULT_SETTING.morningReminderEnabled,
       eveningReminderEnabled: input.eveningReminderEnabled ?? DEFAULT_SETTING.eveningReminderEnabled,
@@ -359,6 +327,7 @@ export async function updateAutomationSetting(input: AutomationSettingUpdateInpu
       customMessageTemplate: cleanOptional(input.customMessageTemplate)
     }
   });
+  return withDecryptedRobotSecrets(setting);
 }
 
 const DEFAULT_CUSTOM_MESSAGE_TEMPLATE = [
@@ -409,9 +378,9 @@ function statusLabel(status: string) {
   return labels[status] ?? status;
 }
 
-function getWeekdayLabel(date = new Date()) {
+function getWeekdayLabel(date = new Date(), timeZone = "Asia/Shanghai") {
   return new Intl.DateTimeFormat("zh-CN", {
-    timeZone: "Asia/Shanghai",
+    timeZone,
     weekday: "long"
   }).format(date);
 }
@@ -438,9 +407,9 @@ function formatPlanTaskLines(plan: DailyPlanWithItems | null | undefined, filter
   );
 }
 
-async function buildActiveProjectLines() {
+async function buildActiveProjectLines(userId: string, timeZone: string) {
   const projects = await prisma.project.findMany({
-    where: { status: "ACTIVE" },
+    where: { userId, status: "ACTIVE" },
     include: { tasks: true },
     orderBy: [{ priority: "asc" }, { deadline: "asc" }]
   });
@@ -450,7 +419,7 @@ async function buildActiveProjectLines() {
       const unfinished = project.tasks.filter((task) => task.status !== "DONE").length;
       const deadline = project.deadline
         ? new Intl.DateTimeFormat("zh-CN", {
-            timeZone: "Asia/Shanghai",
+            timeZone,
             month: "2-digit",
             day: "2-digit"
           }).format(project.deadline)
@@ -485,25 +454,29 @@ function appUrl(path: string) {
   return baseUrl ? `${baseUrl}${path}` : `PlanOS ${path}`;
 }
 
-async function renderCustomAutomationMessage(setting: AutomationSetting): Promise<CustomAutomationMessagePreview> {
-  const date = getTodayDateString();
+async function renderCustomAutomationMessage(
+  setting: AutomationSetting,
+  userId: string,
+  timeZone: string
+): Promise<CustomAutomationMessagePreview> {
   const now = new Date();
+  const date = getTodayDateString(now, timeZone);
   const time = new Intl.DateTimeFormat("zh-CN", {
-    timeZone: "Asia/Shanghai",
+    timeZone,
     hour: "2-digit",
     minute: "2-digit",
     hour12: false
   }).format(now);
   const [plan, review, activeProjects] = await Promise.all([
-    getDailyPlan(date),
-    getDailyReview(date),
-    buildActiveProjectLines()
+    getDailyPlan(userId, date),
+    getDailyReview(userId, date),
+    buildActiveProjectLines(userId, timeZone)
   ]);
 
   const context: Record<string, string> = {
     date,
     time,
-    weekday: getWeekdayLabel(now),
+    weekday: getWeekdayLabel(now, timeZone),
     target: setting.robotTargetName ?? providerLabel(setting.robotProvider),
     provider: providerLabel(setting.robotProvider),
     summary: review?.reviewSummary ?? plan?.summary ?? buildDailyPlanLine(plan),
@@ -547,10 +520,10 @@ function renderPlanItems(plan?: DailyPlanWithItems | null) {
     .join("\n");
 }
 
-async function buildDailyTodoMessage(setting: AutomationSetting, date: string) {
-  let plan = await getDailyPlan(date);
+async function buildDailyTodoMessage(setting: AutomationSetting, userId: string, date: string) {
+  let plan = await getDailyPlan(userId, date);
   if (!plan && setting.aiAutoGenerate) {
-    plan = await generateDailyPlan(date);
+    plan = await generateDailyPlan(userId, date);
   }
 
   if (!plan) {
@@ -571,8 +544,8 @@ async function buildDailyTodoMessage(setting: AutomationSetting, date: string) {
     .join("\n");
 }
 
-async function buildDailyReviewMessage(date: string) {
-  const plan = await getDailyReview(date);
+async function buildDailyReviewMessage(userId: string, date: string) {
+  const plan = await getDailyReview(userId, date);
   if (!plan) {
     return `# 每日回顾提醒\n\n${date} 还没有今日待办，请先生成计划再回顾：${appUrl("/review")}`;
   }
@@ -590,10 +563,10 @@ async function buildDailyReviewMessage(date: string) {
   ].join("\n");
 }
 
-async function buildWorkReportMessage(date: string) {
-  const review = await getDailyReview(date);
+async function buildWorkReportMessage(userId: string, date: string) {
+  const review = await getDailyReview(userId, date);
   const activeProjects = await prisma.project.findMany({
-    where: { status: "ACTIVE" },
+    where: { userId, status: "ACTIVE" },
     include: { tasks: true },
     orderBy: [{ priority: "asc" }, { deadline: "asc" }]
   });
@@ -634,8 +607,8 @@ function buildMissedDailyTodoMessage(date: string, triggerTime: string, plan: Da
     .join("\n");
 }
 
-async function buildMorningReminderMessage(setting: AutomationSetting, date: string) {
-  const plan = await getDailyPlan(date);
+async function buildMorningReminderMessage(setting: AutomationSetting, userId: string, date: string) {
+  const plan = await getDailyPlan(userId, date);
   if (plan?.items.length) {
     return [
       `# PlanOS 早间计划 ${date}`,
@@ -666,14 +639,19 @@ async function buildMorningReminderMessage(setting: AutomationSetting, date: str
     .join("\n");
 }
 
-async function buildAutomationMessage(setting: AutomationSetting, type: AutomationDispatchType) {
-  const date = getTodayDateString();
+async function buildAutomationMessage(
+  setting: AutomationSetting,
+  userId: string,
+  timeZone: string,
+  type: AutomationDispatchType
+) {
+  const date = getTodayDateString(new Date(), timeZone);
 
-  if (type === "daily-todo") return buildDailyTodoMessage(setting, date);
-  if (type === "daily-review") return buildDailyReviewMessage(date);
-  if (type === "work-report") return buildWorkReportMessage(date);
+  if (type === "daily-todo") return buildDailyTodoMessage(setting, userId, date);
+  if (type === "daily-review") return buildDailyReviewMessage(userId, date);
+  if (type === "work-report") return buildWorkReportMessage(userId, date);
 
-  const preview = await renderCustomAutomationMessage(setting);
+  const preview = await renderCustomAutomationMessage(setting, userId, timeZone);
   if (preview.unresolvedVariables.length) {
     throw new Error(`自定义模板包含未支持变量：${preview.unresolvedVariables.map((item) => `{{${item}}}`).join("、")}`);
   }
@@ -732,28 +710,52 @@ async function postRobotMessage(setting: AutomationSetting, message: string) {
   return responseText;
 }
 
-async function hasAutomationLogForDate(kind: string, date: string) {
-  const log = await prisma.aiGenerationLog.findFirst({
-    where: {
-      kind,
-      inputJson: {
-        contains: `"date":"${date}"`
-      }
-    },
-    orderBy: { createdAt: "desc" }
+async function tryReserveAutomationRun(userId: string, kind: string, date: string) {
+  const result = await prisma.automationRun.createMany({
+    data: [{ userId, kind, localDate: date, status: "running" }],
+    skipDuplicates: true
   });
-  return Boolean(log);
+  return result.count === 1;
 }
 
-async function writeAutomationLog(kind: string, input: Record<string, unknown>, output: Record<string, unknown>) {
-  return prisma.aiGenerationLog.create({
-    data: {
-      kind,
-      model: "automation-webhook",
-      inputJson: JSON.stringify(input),
-      outputJson: JSON.stringify(output)
-    }
+async function releaseAutomationRun(userId: string, kind: string, date: string) {
+  await prisma.automationRun.deleteMany({
+    where: { userId, kind, localDate: date, status: "running" }
   });
+}
+
+async function writeAutomationLog(
+  userId: string,
+  kind: string,
+  date: string,
+  input: Record<string, unknown>,
+  output: Record<string, unknown>
+) {
+  return prisma.$transaction([
+    prisma.automationRun.update({
+      where: {
+        userId_kind_localDate: {
+          userId,
+          kind,
+          localDate: date
+        }
+      },
+      data: {
+        status: "sent",
+        detailJson: JSON.stringify(output),
+        triggeredAt: new Date()
+      }
+    }),
+    prisma.aiGenerationLog.create({
+      data: {
+        userId,
+        kind,
+        model: "automation-webhook",
+        inputJson: JSON.stringify(input),
+        outputJson: JSON.stringify(output)
+      }
+    })
+  ]);
 }
 
 function skippedScheduledAutomation(
@@ -776,11 +778,15 @@ function skippedScheduledAutomation(
   };
 }
 
-export async function runMorningReminder(options: { now?: Date; ignoreTimeWindow?: boolean } = {}): Promise<ScheduledAutomationResult> {
-  const setting = await getAutomationSetting();
+export async function runMorningReminder(
+  userId: string,
+  timeZone: string,
+  options: { now?: Date; ignoreTimeWindow?: boolean } = {}
+): Promise<ScheduledAutomationResult> {
+  const setting = await getAutomationSetting(userId);
   const now = options.now ?? new Date();
-  const date = getTodayDateString(now);
-  const checkedAt = getShanghaiTimeString(now);
+  const date = getTodayDateString(now, timeZone);
+  const checkedAt = getLocalTimeString(now, timeZone);
   const triggerTime = setting.morningGenerateTime;
   const type = "morning-reminder";
 
@@ -793,28 +799,37 @@ export async function runMorningReminder(options: { now?: Date; ignoreTimeWindow
   if (!options.ignoreTimeWindow && !isWithinReminderWindow(checkedAt, triggerTime)) {
     return skipped(`Outside morning reminder window ${triggerTime}`);
   }
-  if (await hasAutomationLogForDate("AUTOMATION_MORNING_REMINDER", date)) {
+  const runKind = "AUTOMATION_MORNING_REMINDER";
+  if (!(await tryReserveAutomationRun(userId, runKind, date))) {
     return skipped("Morning reminder already sent today");
   }
 
-  const message = await buildMorningReminderMessage(setting, date);
-  const responseText = await postRobotMessage(setting, message);
+  let message: string;
+  try {
+    message = await buildMorningReminderMessage(setting, userId, date);
+    const responseText = await postRobotMessage(setting, message);
 
-  await writeAutomationLog(
-    "AUTOMATION_MORNING_REMINDER",
-    {
+    await writeAutomationLog(
+      userId,
+      runKind,
       date,
-      checkedAt,
-      triggerTime,
-      provider: setting.robotProvider,
-      target: setting.robotTargetName
-    },
-    {
-      ok: true,
-      response: responseText.slice(0, 600),
-      messagePreview: message.slice(0, 600)
-    }
-  );
+      {
+        date,
+        checkedAt,
+        triggerTime,
+        provider: setting.robotProvider,
+        target: setting.robotTargetName
+      },
+      {
+        ok: true,
+        response: responseText.slice(0, 600),
+        messagePreview: message.slice(0, 600)
+      }
+    );
+  } catch (error) {
+    await releaseAutomationRun(userId, runKind, date);
+    throw error;
+  }
 
   return {
     ok: true,
@@ -829,12 +844,14 @@ export async function runMorningReminder(options: { now?: Date; ignoreTimeWindow
 }
 
 export async function runEveningReviewReminder(
+  userId: string,
+  timeZone: string,
   options: { now?: Date; ignoreTimeWindow?: boolean } = {}
 ): Promise<ScheduledAutomationResult> {
-  const setting = await getAutomationSetting();
+  const setting = await getAutomationSetting(userId);
   const now = options.now ?? new Date();
-  const date = getTodayDateString(now);
-  const checkedAt = getShanghaiTimeString(now);
+  const date = getTodayDateString(now, timeZone);
+  const checkedAt = getLocalTimeString(now, timeZone);
   const triggerTime = setting.eveningReviewTime;
   const type = "evening-review";
 
@@ -847,28 +864,37 @@ export async function runEveningReviewReminder(
   if (!options.ignoreTimeWindow && !isWithinReminderWindow(checkedAt, triggerTime)) {
     return skipped(`Outside evening review window ${triggerTime}`);
   }
-  if (await hasAutomationLogForDate("AUTOMATION_EVENING_REVIEW_REMINDER", date)) {
+  const runKind = "AUTOMATION_EVENING_REVIEW_REMINDER";
+  if (!(await tryReserveAutomationRun(userId, runKind, date))) {
     return skipped("Evening review reminder already sent today");
   }
 
-  const message = await buildDailyReviewMessage(date);
-  const responseText = await postRobotMessage(setting, message);
+  let message: string;
+  try {
+    message = await buildDailyReviewMessage(userId, date);
+    const responseText = await postRobotMessage(setting, message);
 
-  await writeAutomationLog(
-    "AUTOMATION_EVENING_REVIEW_REMINDER",
-    {
+    await writeAutomationLog(
+      userId,
+      runKind,
       date,
-      checkedAt,
-      triggerTime,
-      provider: setting.robotProvider,
-      target: setting.robotTargetName
-    },
-    {
-      ok: true,
-      response: responseText.slice(0, 600),
-      messagePreview: message.slice(0, 600)
-    }
-  );
+      {
+        date,
+        checkedAt,
+        triggerTime,
+        provider: setting.robotProvider,
+        target: setting.robotTargetName
+      },
+      {
+        ok: true,
+        response: responseText.slice(0, 600),
+        messagePreview: message.slice(0, 600)
+      }
+    );
+  } catch (error) {
+    await releaseAutomationRun(userId, runKind, date);
+    throw error;
+  }
 
   return {
     ok: true,
@@ -882,11 +908,15 @@ export async function runEveningReviewReminder(
   };
 }
 
-export async function runMissedDailyTodoCatchup(options: { now?: Date; ignoreTimeWindow?: boolean } = {}): Promise<MissedDailyTodoCatchupResult> {
-  const setting = await getAutomationSetting();
+export async function runMissedDailyTodoCatchup(
+  userId: string,
+  timeZone: string,
+  options: { now?: Date; ignoreTimeWindow?: boolean } = {}
+): Promise<MissedDailyTodoCatchupResult> {
+  const setting = await getAutomationSetting(userId);
   const now = options.now ?? new Date();
-  const date = getTodayDateString(now);
-  const checkedAt = getShanghaiTimeString(now);
+  const date = getTodayDateString(now, timeZone);
+  const checkedAt = getLocalTimeString(now, timeZone);
   const triggerTime = getCatchupGenerateTime(setting);
 
   const skipped = (reason: string): MissedDailyTodoCatchupResult => ({
@@ -908,33 +938,40 @@ export async function runMissedDailyTodoCatchup(options: { now?: Date; ignoreTim
   if (!setting.robotWebhookUrl?.trim()) return skipped("未配置飞书机器人 Webhook");
   if (!options.ignoreTimeWindow && !isAtOrAfterTime(checkedAt, triggerTime)) return skipped(`尚未到补偿生成时间 ${triggerTime}`);
 
-  const existingPlan = await getDailyPlan(date);
+  const existingPlan = await getDailyPlan(userId, date);
   if (existingPlan?.items.length) return skipped("今天已经有每日待办，不重复生成");
-  if (await hasAutomationLogForDate("AUTOMATION_MISSED_DAILY_TODO", date)) return skipped("今天已经执行过补偿发送，不重复发送");
+  const runKind = "AUTOMATION_MISSED_DAILY_TODO";
+  if (!(await tryReserveAutomationRun(userId, runKind, date))) return skipped("今天已经执行过补偿发送，不重复发送");
 
-  const generatedPlan = await generateDailyPlan(date);
-  const message = buildMissedDailyTodoMessage(date, triggerTime, generatedPlan);
-  const responseText = await postRobotMessage(setting, message);
+  let generatedPlan: Awaited<ReturnType<typeof generateDailyPlan>>;
+  let message: string;
+  try {
+    generatedPlan = await generateDailyPlan(userId, date);
+    message = buildMissedDailyTodoMessage(date, triggerTime, generatedPlan);
+    const responseText = await postRobotMessage(setting, message);
 
-  await prisma.aiGenerationLog.create({
-    data: {
-      kind: "AUTOMATION_MISSED_DAILY_TODO",
-      model: "automation-webhook",
-      inputJson: JSON.stringify({
+    await writeAutomationLog(
+      userId,
+      runKind,
+      date,
+      {
         date,
         checkedAt,
         triggerTime,
         provider: setting.robotProvider,
         target: setting.robotTargetName,
         planId: generatedPlan?.id
-      }),
-      outputJson: JSON.stringify({
+      },
+      {
         ok: true,
         response: responseText.slice(0, 600),
         messagePreview: message.slice(0, 600)
-      })
-    }
-  });
+      }
+    );
+  } catch (error) {
+    await releaseAutomationRun(userId, runKind, date);
+    throw error;
+  }
 
   return {
     ok: true,
@@ -950,28 +987,63 @@ export async function runMissedDailyTodoCatchup(options: { now?: Date; ignoreTim
 }
 
 export async function runAutomationTick(options: { now?: Date } = {}) {
-  const morningReminder = await runMorningReminder(options);
-  const missedDailyTodo = await runMissedDailyTodoCatchup(options);
-  const eveningReview = await runEveningReviewReminder(options);
+  const users = await prisma.user.findMany({
+    where: {
+      banned: false,
+      automationSetting: {
+        isNot: null
+      }
+    },
+    select: {
+      id: true,
+      timezone: true
+    }
+  });
+
+  let actionsSent = 0;
+  let actionsSkipped = 0;
+  let errors = 0;
+
+  for (const user of users) {
+    try {
+      const results = [
+        await runMorningReminder(user.id, user.timezone, options),
+        await runMissedDailyTodoCatchup(user.id, user.timezone, options),
+        await runEveningReviewReminder(user.id, user.timezone, options)
+      ];
+      actionsSent += results.filter((result) => result.status === "sent").length;
+      actionsSkipped += results.filter((result) => result.status === "skipped").length;
+    } catch {
+      errors += 1;
+    }
+  }
 
   return {
-    ok: true,
-    checkedAt: missedDailyTodo.checkedAt,
-    date: missedDailyTodo.date,
-    morningReminder,
-    missedDailyTodo,
-    eveningReview
+    ok: errors === 0,
+    usersProcessed: users.length,
+    actionsSent,
+    actionsSkipped,
+    errors
   };
 }
 
-export async function previewCustomAutomationMessage(draft?: AutomationMessageDraftInput | null) {
-  const setting = applyAutomationDraft(await getAutomationSetting(), draft);
-  return renderCustomAutomationMessage(setting);
+export async function previewCustomAutomationMessage(
+  userId: string,
+  timeZone: string,
+  draft?: AutomationMessageDraftInput | null
+) {
+  const setting = applyAutomationDraft(await getAutomationSetting(userId), draft);
+  return renderCustomAutomationMessage(setting, userId, timeZone);
 }
 
-export async function dispatchAutomationMessage(type: AutomationDispatchType, draft?: AutomationMessageDraftInput | null) {
+export async function dispatchAutomationMessage(
+  userId: string,
+  timeZone: string,
+  type: AutomationDispatchType,
+  draft?: AutomationMessageDraftInput | null
+) {
   if (type === "daily-todo-catchup") {
-    const result = await runMissedDailyTodoCatchup({ ignoreTimeWindow: true });
+    const result = await runMissedDailyTodoCatchup(userId, timeZone, { ignoreTimeWindow: true });
     return {
       ok: true,
       provider: providerLabel(result.provider ?? "FEISHU"),
@@ -980,14 +1052,15 @@ export async function dispatchAutomationMessage(type: AutomationDispatchType, dr
     };
   }
 
-  const setting = applyAutomationDraft(await getAutomationSetting(), type === "custom" ? draft : null);
+  const setting = applyAutomationDraft(await getAutomationSetting(userId), type === "custom" ? draft : null);
   if (!setting.robotEnabled) throw new Error("机器人提醒尚未启用");
 
-  const message = await buildAutomationMessage(setting, type);
+  const message = await buildAutomationMessage(setting, userId, timeZone, type);
   const responseText = await postRobotMessage(setting, message);
 
   await prisma.aiGenerationLog.create({
     data: {
+      userId,
       kind: "ROBOT_DISPATCH",
       model: "automation-webhook",
       inputJson: JSON.stringify({

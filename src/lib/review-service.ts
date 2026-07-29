@@ -5,7 +5,6 @@ import { getAiSetting } from "@/lib/ai-settings-service";
 import { callLlmJson, isRealLlmEnabled } from "@/lib/llm-api";
 import { dailyPlanInclude } from "@/lib/planner-service";
 import { prisma } from "@/lib/prisma";
-import { ensureDailyReviewSchema } from "@/lib/review-schema";
 
 type ReviewPlan = Prisma.DailyPlanGetPayload<{ include: typeof dailyPlanInclude }>;
 
@@ -206,19 +205,16 @@ async function generateDailyReviewWithSetting(plan: ReviewPlan, setting: AiSetti
   }
 }
 
-export async function getDailyReview(date: string) {
-  await ensureDailyReviewSchema();
+export async function getDailyReview(userId: string, date: string) {
   return prisma.dailyPlan.findUnique({
-    where: { date },
+    where: { userId_date: { userId, date } },
     include: dailyPlanInclude
   });
 }
 
-export async function completeDailyReview(input: DailyReviewInput) {
-  await ensureDailyReviewSchema();
-
+export async function completeDailyReview(userId: string, input: DailyReviewInput) {
   const existingPlan = await prisma.dailyPlan.findUnique({
-    where: { date: input.date },
+    where: { userId_date: { userId, date: input.date } },
     include: dailyPlanInclude
   });
 
@@ -238,7 +234,7 @@ export async function completeDailyReview(input: DailyReviewInput) {
         const newSituation = cleanText(itemInput?.newSituation);
 
         await tx.dailyPlanItem.update({
-          where: { id: item.id },
+          where: { id: item.id, userId },
           data: {
             reviewStatus,
             actualMinutes,
@@ -248,14 +244,14 @@ export async function completeDailyReview(input: DailyReviewInput) {
         });
 
         await tx.task.update({
-          where: { id: item.taskId },
+          where: { id_userId: { id: item.taskId, userId } },
           data: { status: reviewStatus }
         });
       })
     );
 
     await tx.dailyPlan.update({
-      where: { id: existingPlan.id },
+      where: { id_userId: { id: existingPlan.id, userId } },
       data: {
         status: DailyPlanStatus.REVIEWED,
         reviewNotes: cleanText(input.reviewNotes) || null,
@@ -266,7 +262,7 @@ export async function completeDailyReview(input: DailyReviewInput) {
   });
 
   const reviewedPlan = await prisma.dailyPlan.findUnique({
-    where: { date: input.date },
+    where: { userId_date: { userId, date: input.date } },
     include: dailyPlanInclude
   });
 
@@ -274,12 +270,12 @@ export async function completeDailyReview(input: DailyReviewInput) {
     throw new Error("每日回顾保存后读取失败");
   }
 
-  const setting = await getAiSetting();
+  const setting = await getAiSetting(userId);
   const generation = await generateDailyReviewWithSetting(reviewedPlan, setting);
   const report = generation.output;
 
   const finalPlan = await prisma.dailyPlan.update({
-    where: { id: reviewedPlan.id },
+    where: { id_userId: { id: reviewedPlan.id, userId } },
     data: {
       status: DailyPlanStatus.REVIEWED,
       reviewSummary: report.reviewSummary,
@@ -292,6 +288,7 @@ export async function completeDailyReview(input: DailyReviewInput) {
 
   await prisma.aiGenerationLog.create({
     data: {
+      userId,
       kind: "DAILY_REVIEW",
       model: generation.model,
       inputJson: JSON.stringify(input),

@@ -10,16 +10,19 @@ import { getTodayDateString } from "@/lib/date";
 import { dailyPlanStatusLabel } from "@/lib/labels";
 import { getDailyPlan, getProjectBoardData } from "@/lib/planner-service";
 import { prisma } from "@/lib/prisma";
+import { requirePageUser } from "@/lib/auth-session";
+import { getAutomationSetting } from "@/lib/automation-settings-service";
 
 export const dynamic = "force-dynamic";
 
 export default async function DashboardPage() {
-  const date = getTodayDateString();
+  const user = await requirePageUser();
+  const date = getTodayDateString(new Date(), user.timezone);
   const [projects, plan, taskCount, settings] = await Promise.all([
-    getProjectBoardData(),
-    getDailyPlan(date),
-    prisma.task.count({ where: { status: { in: ["TODO", "DOING", "DEFERRED"] } } }),
-    prisma.automationSetting.findUnique({ where: { singletonKey: "default" } })
+    getProjectBoardData(user.id),
+    getDailyPlan(user.id, date),
+    prisma.task.count({ where: { userId: user.id, status: { in: ["TODO", "DOING", "DEFERRED"] } } }),
+    getAutomationSetting(user.id)
   ]);
 
   const activeProjects = projects.filter((project) => project.status === "ACTIVE");

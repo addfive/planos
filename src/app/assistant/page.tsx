@@ -2,11 +2,13 @@ import { Bot, KeyRound, Sparkles } from "lucide-react";
 import { AiSettingsForm } from "@/components/planner/AiSettingsForm";
 import { Badge } from "@/components/ui/Badge";
 import { getAiSetting, toPublicAiSetting } from "@/lib/ai-settings-service";
+import { requirePageUser } from "@/lib/auth-session";
 
 export const dynamic = "force-dynamic";
 
 export default async function AssistantPage() {
-  const setting = toPublicAiSetting(await getAiSetting());
+  const user = await requirePageUser();
+  const setting = toPublicAiSetting(await getAiSetting(user.id));
 
   return (
     <div className="space-y-6">

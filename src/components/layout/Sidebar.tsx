@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import type { LucideIcon } from "lucide-react";
-import { ArrowRight, Bot, CalendarClock, CheckSquare, LayoutDashboard, Settings, Workflow } from "lucide-react";
+import { ArrowRight, Bot, CalendarClock, CheckSquare, LayoutDashboard, Settings, ShieldCheck, Workflow } from "lucide-react";
 import type { TodayPlanSidebarStatus } from "@/lib/today-plan-status";
 import { cn } from "@/lib/utils";
 
@@ -30,9 +30,18 @@ function statusTone(status: TodayPlanSidebarStatus["status"]) {
   return "border-slate-200 bg-slate-50 text-slate-600";
 }
 
-export function Sidebar({ todayPlanStatus }: { todayPlanStatus: TodayPlanSidebarStatus }) {
+export function Sidebar({
+  todayPlanStatus,
+  isAdmin
+}: {
+  todayPlanStatus: TodayPlanSidebarStatus;
+  isAdmin: boolean;
+}) {
   const pathname = usePathname();
   const statusActive = pathname === todayPlanStatus.href;
+  const visibleNavItems = isAdmin
+    ? [...navItems, { href: "/admin/users", label: "账号管理", icon: ShieldCheck }]
+    : navItems;
 
   return (
     <aside className="fixed inset-y-0 left-0 z-20 hidden w-64 flex-col border-r border-slate-200 bg-white lg:flex">
@@ -46,7 +55,7 @@ export function Sidebar({ todayPlanStatus }: { todayPlanStatus: TodayPlanSidebar
         </div>
       </div>
       <nav className="flex-1 space-y-1 px-3 py-4">
-        {navItems.map((item) => {
+        {visibleNavItems.map((item) => {
           const Icon = item.icon;
           const active = pathname === item.href;
           const content = (

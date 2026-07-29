@@ -2,11 +2,13 @@ import { Bot, Clock3, Send } from "lucide-react";
 import { AutomationSettingsForm } from "@/components/planner/AutomationSettingsForm";
 import { Badge } from "@/components/ui/Badge";
 import { getAutomationSetting, toPublicAutomationSetting } from "@/lib/automation-settings-service";
+import { requirePageUser } from "@/lib/auth-session";
 
 export const dynamic = "force-dynamic";
 
 export default async function AutomationPage() {
-  const setting = toPublicAutomationSetting(await getAutomationSetting());
+  const user = await requirePageUser();
+  const setting = toPublicAutomationSetting(await getAutomationSetting(user.id));
 
   return (
     <div className="space-y-6">

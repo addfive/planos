@@ -3,7 +3,6 @@ import { getAiSetting } from "@/lib/ai-settings-service";
 import { prisma } from "@/lib/prisma";
 import { generateDailyPlanWithSetting } from "@/lib/llm-service";
 import type { CandidateTask, ProjectWithTasks } from "@/types/planner";
-import { ensureDailyReviewSchema } from "@/lib/review-schema";
 
 const availableBlocks = [
   { startTime: "09:00", maxMinutes: 90 },
@@ -28,17 +27,17 @@ export const dailyPlanInclude = {
   }
 } satisfies Prisma.DailyPlanInclude;
 
-export async function getDailyPlan(date: string) {
-  await ensureDailyReviewSchema();
+export async function getDailyPlan(userId: string, date: string) {
   return prisma.dailyPlan.findUnique({
-    where: { date },
+    where: { userId_date: { userId, date } },
     include: dailyPlanInclude
   });
 }
 
-export async function getProjectBoardData() {
+export async function getProjectBoardData(userId: string) {
   return prisma.project.findMany({
     where: {
+      userId,
       status: {
         in: [ProjectStatus.ACTIVE, ProjectStatus.PAUSED]
       }
@@ -52,10 +51,9 @@ export async function getProjectBoardData() {
   });
 }
 
-export async function generateDailyPlan(date: string) {
-  await ensureDailyReviewSchema();
+export async function generateDailyPlan(userId: string, date: string) {
   const projects = (await prisma.project.findMany({
-    where: { status: ProjectStatus.ACTIVE },
+    where: { userId, status: ProjectStatus.ACTIVE },
     include: {
       tasks: {
         where: {
@@ -69,6 +67,7 @@ export async function generateDailyPlan(date: string) {
 
   const candidateTasks = (await prisma.task.findMany({
     where: {
+      userId,
       status: {
         in: [TaskStatus.TODO, TaskStatus.DOING, TaskStatus.DEFERRED]
       },
@@ -92,24 +91,25 @@ export async function generateDailyPlan(date: string) {
     }
   };
 
-  const aiSetting = await getAiSetting();
+  const aiSetting = await getAiSetting(userId);
   const generation = await generateDailyPlanWithSetting(input, aiSetting);
   const output = generation.output;
 
   const plan = await prisma.$transaction(async (tx) => {
-    const existing = await tx.dailyPlan.findUnique({ where: { date } });
+    const existing = await tx.dailyPlan.findUnique({ where: { userId_date: { userId, date } } });
     if (existing) {
-      await tx.dailyPlanItem.deleteMany({ where: { dailyPlanId: existing.id } });
+      await tx.dailyPlanItem.deleteMany({ where: { userId, dailyPlanId: existing.id } });
     }
 
     const dailyPlan = await tx.dailyPlan.upsert({
-      where: { date },
+      where: { userId_date: { userId, date } },
       update: {
         status: DailyPlanStatus.DRAFT,
         summary: output.summary,
         aiRationale: output.rationale
       },
       create: {
+        userId,
         date,
         status: DailyPlanStatus.DRAFT,
         summary: output.summary,
@@ -119,6 +119,7 @@ export async function generateDailyPlan(date: string) {
 
     await tx.dailyPlanItem.createMany({
       data: output.items.map((item, index) => ({
+        userId,
         dailyPlanId: dailyPlan.id,
         taskId: item.taskId,
         startTime: item.startTime,
@@ -131,6 +132,7 @@ export async function generateDailyPlan(date: string) {
 
     await tx.aiGenerationLog.create({
       data: {
+        userId,
         kind: "DAILY_PLAN",
         model: generation.model,
         inputJson: JSON.stringify(input, (_key, value) => (value instanceof Date ? value.toISOString() : value)),
@@ -151,10 +153,9 @@ export async function generateDailyPlan(date: string) {
   return plan;
 }
 
-export async function publishDailyPlan(date: string) {
-  await ensureDailyReviewSchema();
+export async function publishDailyPlan(userId: string, date: string) {
   return prisma.dailyPlan.update({
-    where: { date },
+    where: { userId_date: { userId, date } },
     data: { status: DailyPlanStatus.PUBLISHED },
     include: dailyPlanInclude
   });

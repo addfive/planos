@@ -1,6 +1,7 @@
 import { TaskPriority, TaskStatus } from "@prisma/client";
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { getCurrentBusinessUser, unauthorizedResponse } from "@/lib/auth-session";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -32,6 +33,8 @@ function normalizeEstimatedMinutes(value: unknown) {
 }
 
 export async function PATCH(request: Request) {
+  const user = await getCurrentBusinessUser();
+  if (!user) return unauthorizedResponse();
   const body = (await request.json()) as DailyPlanItemPatchInput;
   if (!body.id) {
     return NextResponse.json({ error: "Daily plan item id is required" }, { status: 400 });
@@ -45,8 +48,8 @@ export async function PATCH(request: Request) {
     return NextResponse.json({ error: "Invalid endTime" }, { status: 400 });
   }
 
-  const existing = await prisma.dailyPlanItem.findUnique({
-    where: { id: body.id },
+  const existing = await prisma.dailyPlanItem.findFirst({
+    where: { id: body.id, userId: user.id },
     include: { task: true }
   });
 
@@ -68,7 +71,7 @@ export async function PATCH(request: Request) {
 
   const updated = await prisma.$transaction(async (tx) => {
     await tx.task.update({
-      where: { id: existing.taskId },
+      where: { id_userId: { id: existing.taskId, userId: user.id } },
       data: {
         title: body.title === undefined ? undefined : body.title.trim(),
         priority: body.priority ? TaskPriority[body.priority] : undefined,
@@ -78,7 +81,7 @@ export async function PATCH(request: Request) {
     });
 
     await tx.dailyPlanItem.update({
-      where: { id: body.id },
+      where: { id: body.id, userId: user.id },
       data: {
         startTime: nextStartTime,
         endTime: nextEndTime,
@@ -87,21 +90,21 @@ export async function PATCH(request: Request) {
     });
 
     const planItems = await tx.dailyPlanItem.findMany({
-      where: { dailyPlanId: existing.dailyPlanId },
+      where: { userId: user.id, dailyPlanId: existing.dailyPlanId },
       orderBy: [{ startTime: "asc" }, { endTime: "asc" }, { createdAt: "asc" }]
     });
 
     await Promise.all(
       planItems.map((item, index) =>
         tx.dailyPlanItem.update({
-          where: { id: item.id },
+          where: { id: item.id, userId: user.id },
           data: { sortOrder: index }
         })
       )
     );
 
-    return tx.dailyPlanItem.findUnique({
-      where: { id: body.id },
+    return tx.dailyPlanItem.findFirst({
+      where: { id: body.id, userId: user.id },
       include: {
         task: {
           include: {

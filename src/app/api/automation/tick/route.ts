@@ -6,10 +6,9 @@ export const dynamic = "force-dynamic";
 
 function hasValidToken(request: Request) {
   const expectedToken = process.env.AUTOMATION_TICK_TOKEN?.trim();
-  if (!expectedToken) return true;
+  if (!expectedToken) return process.env.NODE_ENV !== "production";
 
-  const url = new URL(request.url);
-  return request.headers.get("x-automation-token") === expectedToken || url.searchParams.get("token") === expectedToken;
+  return request.headers.get("x-automation-token") === expectedToken;
 }
 
 async function handleTick(request: Request) {
