@@ -137,10 +137,13 @@ export function ProjectCreationPanel({ onCreated }: { onCreated?: () => void }) 
     setIsGenerating(true);
     setError(null);
     setNotice(null);
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 210_000);
 
     try {
       const response = await fetch("/api/projects/generate", {
         method: "POST",
+        signal: controller.signal,
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ prompt, type: aiType })
       });
@@ -152,8 +155,15 @@ export function ProjectCreationPanel({ onCreated }: { onCreated?: () => void }) 
 
       setDraft(await response.json());
     } catch (generationError) {
-      setError(generationError instanceof Error ? generationError.message : "AI 项目草案生成失败");
+      setError(
+        generationError instanceof Error && generationError.name === "AbortError"
+          ? "AI 项目生成等待时间过长，请稍后重试或先在 AI 助手中测试模型连接"
+          : generationError instanceof Error
+            ? generationError.message
+            : "AI 项目草案生成失败"
+      );
     } finally {
+      window.clearTimeout(timer);
       setIsGenerating(false);
     }
   }
@@ -335,9 +345,15 @@ export function ProjectCreationPanel({ onCreated }: { onCreated?: () => void }) 
             </select>
             <Button type="button" onClick={handleGenerate} disabled={isGenerating || !prompt.trim()}>
               {isGenerating ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
-              AI 生成
+              {isGenerating ? "正在生成..." : "AI 生成"}
             </Button>
           </div>
+
+          {isGenerating ? (
+            <div aria-live="polite" className="rounded-md border border-blue-100 bg-blue-50 px-3 py-2 text-sm text-blue-700">
+              正在分析资料并生成阶段与任务，复杂项目通常需要 30-90 秒。
+            </div>
+          ) : null}
 
           {draft ? (
             <div className="rounded-md border border-slate-200 bg-slate-50 p-4">

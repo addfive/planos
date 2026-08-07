@@ -44,6 +44,10 @@ export type ProjectDraftGenerationResult = {
 const palette = ["#2563EB", "#059669", "#7C3AED", "#EA580C", "#0F766E", "#DB2777"];
 const priorities: PriorityValue[] = ["P0", "P1", "P2", "P3"];
 
+export function resolveProjectPrompt(projectPrompt?: string | null) {
+  return projectPrompt?.trim() || DEFAULT_PROJECT_PROMPT;
+}
+
 function toDateInput(date: Date) {
   return date.toISOString().slice(0, 10);
 }
@@ -199,10 +203,8 @@ export async function generateProjectDraftWithSetting(
 
   if (isRealLlmEnabled(setting)) {
     const linkedResources = await collectProjectResourceContext(input.prompt);
-    const savedProjectPrompt = setting.projectPrompt?.trim();
     const systemPrompt = [
-      DEFAULT_PROJECT_PROMPT,
-      savedProjectPrompt ? `用户在 AI 助手中保存的项目生成补充提示词：\n${savedProjectPrompt}` : "",
+      resolveProjectPrompt(setting.projectPrompt),
       `采用的 project skill：${setting.skillMode}`,
       getSkillPrompt(setting.skillMode, setting.skillPrompt),
       [

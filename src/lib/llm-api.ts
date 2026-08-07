@@ -26,8 +26,26 @@ type LlmResponse = {
   }>;
 };
 
-const REQUEST_TIMEOUT_MS = 30000;
-const MAX_REQUEST_ATTEMPTS = 3;
+const SHORT_REQUEST_TIMEOUT_MS = 30_000;
+const STANDARD_REQUEST_TIMEOUT_MS = 60_000;
+const LONG_REQUEST_TIMEOUT_MS = 90_000;
+
+export type LlmRequestPolicy = {
+  timeoutMs: number;
+  maxAttempts: number;
+};
+
+export function getLlmRequestPolicy(maxTokens: number): LlmRequestPolicy {
+  if (maxTokens >= 3_000) {
+    return { timeoutMs: LONG_REQUEST_TIMEOUT_MS, maxAttempts: 1 };
+  }
+
+  if (maxTokens >= 800) {
+    return { timeoutMs: STANDARD_REQUEST_TIMEOUT_MS, maxAttempts: 1 };
+  }
+
+  return { timeoutMs: SHORT_REQUEST_TIMEOUT_MS, maxAttempts: 2 };
+}
 
 export function isRealLlmEnabled(setting: AiSetting) {
   return Boolean(setting.enabled && setting.apiKey?.trim() && setting.baseUrl.trim() && setting.model.trim());
@@ -61,7 +79,11 @@ function getErrorMessage(error: unknown) {
   return error instanceof Error ? error.message : String(error);
 }
 
-function getNetworkFailureMessage(error: unknown, endpoint: string) {
+function isAbortError(error: unknown) {
+  return error instanceof Error && error.name === "AbortError";
+}
+
+function getNetworkFailureMessage(error: unknown, endpoint: string, timeoutMs: number) {
   const message = getErrorMessage(error);
   const origin = getEndpointOrigin(endpoint);
 
@@ -69,8 +91,8 @@ function getNetworkFailureMessage(error: unknown, endpoint: string) {
     return `LLM API 网络连接失败：无法连接到 ${origin}。请检查网络、代理、防火墙或 baseUrl。`;
   }
 
-  if (error instanceof DOMException && error.name === "AbortError") {
-    return `LLM API 请求超时：${origin} 在 ${Math.round(REQUEST_TIMEOUT_MS / 1000)} 秒内没有响应。`;
+  if (isAbortError(error)) {
+    return `LLM API 请求超时：${origin} 在 ${Math.round(timeoutMs / 1000)} 秒内没有完成响应。`;
   }
 
   return `LLM API 网络连接失败：${message}`;
@@ -163,11 +185,12 @@ async function requestChatCompletion({
   const endpoint = getChatCompletionsEndpoint(setting.baseUrl);
   if (!endpoint) throw new Error("LLM API baseUrl 不能为空");
 
+  const policy = getLlmRequestPolicy(maxTokens);
   let lastNetworkError: unknown = null;
 
-  for (let attempt = 1; attempt <= MAX_REQUEST_ATTEMPTS; attempt += 1) {
+  for (let attempt = 1; attempt <= policy.maxAttempts; attempt += 1) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+    const timer = setTimeout(() => controller.abort(), policy.timeoutMs);
 
     try {
       const response = await fetch(endpoint, {
@@ -189,7 +212,7 @@ async function requestChatCompletion({
       const responseText = await response.text();
       if (!response.ok) {
         const detail = responseText.slice(0, 240);
-        if (attempt < MAX_REQUEST_ATTEMPTS && isRetryableStatus(response.status)) {
+        if (attempt < policy.maxAttempts && isRetryableStatus(response.status)) {
           await sleep(350 * attempt);
           continue;
         }
@@ -204,7 +227,8 @@ async function requestChatCompletion({
       }
 
       lastNetworkError = error;
-      if (attempt < MAX_REQUEST_ATTEMPTS) {
+      if (isAbortError(error)) break;
+      if (attempt < policy.maxAttempts) {
         await sleep(350 * attempt);
         continue;
       }
@@ -213,7 +237,7 @@ async function requestChatCompletion({
     }
   }
 
-  throw new Error(getNetworkFailureMessage(lastNetworkError, endpoint));
+  throw new Error(getNetworkFailureMessage(lastNetworkError, endpoint, policy.timeoutMs));
 }
 
 async function repairJsonWithLlm<T>({
